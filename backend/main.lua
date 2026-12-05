@@ -2,6 +2,8 @@ local logger     = require("logger")
 local millennium = require("millennium")
 local json       = require("json")
 local http_ok, http = pcall(require, "http")
+local fs_ok, fs = pcall(require, "fs")
+local utils_ok, utils = pcall(require, "utils")
 
 -- Steam's UI cannot read steambrew.app's list endpoints (no CORS header), so the backend fetches them.
 local SITE = "https://steambrew.app"
@@ -113,14 +115,17 @@ function bh_readme(owner, repo)
 end
 
 -- the latest release of a GitHub repository, for the Unofficial tab: only the tag and the .zip/.star-style files
+-- pre: also accept a release marked as pre-release (the newest non-draft one)
 ---@ffi
 ---@param owner string
 ---@param repo string
+---@param pre boolean
 ---@return string
-function bh_release(owner, repo)
+function bh_release(owner, repo, pre)
     if not valid_name(owner) or not valid_name(repo) then return fail("bad repository") end
     if not http_ok or type(http) ~= "table" or type(http.get) ~= "function" then return fail("the http module is not available") end
-    local ok, res = pcall(http.get, "https://api.github.com/repos/" .. owner .. "/" .. repo .. "/releases/latest", {
+    local url = "https://api.github.com/repos/" .. owner .. "/" .. repo .. (pre and "/releases?per_page=15" or "/releases/latest")
+    local ok, res = pcall(http.get, url, {
         headers = { ["Accept"] = "application/vnd.github+json", ["User-Agent"] = "Brew-Hub" }, timeout = 20,
     })
     if not ok then return fail(tostring(res)) end
@@ -129,7 +134,14 @@ function bh_release(owner, repo)
     if res.status == 403 or res.status == 429 then return fail("GitHub is limiting requests, try again later") end
     if res.status ~= 200 then return fail("HTTP " .. tostring(res.status)) end
     local dok, rel = pcall(json.decode, res.body)
-    if not dok or type(rel) ~= "table" or type(rel.tag_name) ~= "string" then return fail("unexpected answer from GitHub") end
+    if dok and pre and type(rel) == "table" then
+        local pick
+        for _, r in ipairs(rel) do
+            if type(r) == "table" and r.draft ~= true and type(r.tag_name) == "string" then pick = r break end
+        end
+        rel = pick
+    end
+    if not dok or type(rel) ~= "table" or type(rel.tag_name) ~= "string" then return fail(pre and "no release found" or "unexpected answer from GitHub") end
     local assets = {}
     if type(rel.assets) == "table" then
         for _, a in ipairs(rel.assets) do
@@ -138,7 +150,132 @@ function bh_release(owner, repo)
             end
         end
     end
-    return json.encode({ tag = rel.tag_name, name = clean(rel.name), published = clean(rel.published_at), assets = assets })
+    return json.encode({ tag = rel.tag_name, name = clean(rel.name), published = clean(rel.published_at), prerelease = rel.prerelease == true, assets = assets })
+end
+
+-- is a repository a Steam theme (skin.json at the top) or a plugin (it has releases, or a plugin.json)? Used by the add box so nobody has to say which
+---@ffi
+---@param owner string
+---@param repo string
+---@return string
+function bh_kind(owner, repo)
+    if not valid_name(owner) or not valid_name(repo) then return fail("bad repository") end
+    if not http_ok or type(http) ~= "table" or type(http.get) ~= "function" then return fail("the http module is not available") end
+    local base = "https://api.github.com/repos/" .. owner .. "/" .. repo
+    -- returns the HTTP status and body, or nil, message
+    local function get(path)
+        local ok, res = pcall(http.get, base .. path, { headers = { ["Accept"] = "application/vnd.github+json", ["User-Agent"] = "Brew-Hub" }, timeout = 20 })
+        if not ok then return nil, tostring(res) end
+        if type(res) ~= "table" then return nil, "no answer from GitHub" end
+        return res.status, res.body
+    end
+    local function limited(st) return st == 403 or st == 429 end
+    local st, body = get("/contents/skin.json")
+    if not st then return fail(body) end
+    if limited(st) then return fail("GitHub is limiting requests, try again later") end
+    if st == 200 then return json.encode({ kind = "theme" }) end
+    if st ~= 404 then return fail("HTTP " .. tostring(st)) end
+    st, body = get("/releases?per_page=1")
+    if not st then return fail(body) end
+    if limited(st) then return fail("GitHub is limiting requests, try again later") end
+    if st == 200 then
+        local ok, list = pcall(json.decode, body)
+        if ok and type(list) == "table" and #list > 0 then return json.encode({ kind = "plugin" }) end
+    end
+    st, body = get("/contents/plugin.json")
+    if not st then return fail(body) end
+    if limited(st) then return fail("GitHub is limiting requests, try again later") end
+    if st == 200 then return json.encode({ kind = "plugin" }) end
+    return fail("not found, or it is neither a theme (skin.json) nor a plugin with a release")
+end
+
+-- the newest commit of a repository (default branch), for unofficial themes that install from source
+---@ffi
+---@param owner string
+---@param repo string
+---@return string
+function bh_commit(owner, repo)
+    if not valid_name(owner) or not valid_name(repo) then return fail("bad repository") end
+    if not http_ok or type(http) ~= "table" or type(http.get) ~= "function" then return fail("the http module is not available") end
+    local ok, res = pcall(http.get, "https://api.github.com/repos/" .. owner .. "/" .. repo .. "/commits/HEAD", {
+        headers = { ["Accept"] = "application/vnd.github+json", ["User-Agent"] = "Brew-Hub" }, timeout = 20,
+    })
+    if not ok then return fail(tostring(res)) end
+    if type(res) ~= "table" then return fail("no answer from GitHub") end
+    if res.status == 404 or res.status == 409 then return fail("repository not found or empty") end
+    if res.status == 403 or res.status == 429 then return fail("GitHub is limiting requests, try again later") end
+    if res.status ~= 200 then return fail("HTTP " .. tostring(res.status)) end
+    local dok, c = pcall(json.decode, res.body)
+    if not dok or type(c) ~= "table" or type(c.sha) ~= "string" or not c.sha:match("^%x+$") then return fail("unexpected answer from GitHub") end
+    local cm = type(c.commit) == "table" and c.commit or {}
+    local who = type(cm.committer) == "table" and cm.committer or {}
+    return json.encode({
+        sha = c.sha:lower(), date = clean(who.date),
+        message = type(cm.message) == "string" and cm.message:match("^[^\r\n]*"):sub(1, 200) or nil,
+    })
+end
+
+-- Millennium's themes folder sits next to its plugins folder
+local function themes_dir(plugins_path)
+    if not fs_ok or type(fs) ~= "table" then return nil, "the fs module is not available" end
+    if type(plugins_path) ~= "string" or plugins_path == "" or plugins_path:find("..", 1, true) then return nil, "bad plugins path" end
+    if not fs.is_directory(plugins_path) then return nil, "plugins folder not found" end
+    local dir = fs.join(fs.parent_path(plugins_path), "themes")
+    if not fs.is_directory(dir) then return nil, "themes folder not found" end
+    return dir
+end
+
+-- commit recorded by Millennium (metadata.json) for an installed theme folder
+---@ffi
+---@param plugins_path string
+---@param folder string
+---@return string
+function bh_theme_meta(plugins_path, folder)
+    if not valid_name(folder) then return fail("bad folder") end
+    local dir, err = themes_dir(plugins_path)
+    if not dir then return fail(err) end
+    if not utils_ok or type(utils) ~= "table" then return fail("the utils module is not available") end
+    local text = utils.read_file(fs.join(dir, folder, "metadata.json"))
+    if type(text) ~= "string" then return fail("no metadata") end
+    local ok, m = pcall(json.decode, text)
+    if not ok or type(m) ~= "table" or type(m.commit) ~= "string" then return fail("no metadata") end
+    return json.encode({ commit = m.commit:lower() })
+end
+
+-- moves a downloaded repository archive (extracted into the plugins folder by Millennium's installer) into the themes folder
+---@ffi
+---@param plugins_path string
+---@param owner string
+---@param repo string
+---@param sha string
+---@return string
+function bh_theme_place(plugins_path, owner, repo, sha)
+    if not valid_name(owner) or not valid_name(repo) then return fail("bad repository") end
+    if type(sha) ~= "string" or not sha:match("^%x+$") or #sha < 7 or #sha > 64 then return fail("bad commit") end
+    local dir, err = themes_dir(plugins_path)
+    if not dir then return fail(err) end
+    if not utils_ok or type(utils) ~= "table" then return fail("the utils module is not available") end
+    -- GitHub names the top folder <repo>-<commit>; match it ignoring case in case the typed name differs
+    local want, src = (repo .. "-" .. sha):lower(), nil
+    local list = fs.list(plugins_path)
+    if type(list) == "table" then
+        for _, e in ipairs(list) do
+            if type(e) == "table" and e.is_directory and type(e.name) == "string" and e.name:lower() == want then src = e.path break end
+        end
+    end
+    if not src then return fail("downloaded theme folder not found") end
+    if not fs.is_file(fs.join(src, "skin.json")) then
+        fs.remove_all(src)
+        return fail("not a Steam theme (no skin.json)")
+    end
+    local dest = fs.join(dir, repo)
+    fs.create_directories(dest)
+    local ok, cerr = fs.copy_recursive(src, dest)
+    fs.remove_all(src)
+    if not ok then return fail("could not copy the theme: " .. tostring(cerr)) end
+    -- same file Millennium writes, so its own update check keeps working
+    utils.write_file(fs.join(dest, "metadata.json"), json.encode({ owner = owner, repo = repo, commit = sha:lower() }))
+    return json.encode({ ok = true })
 end
 
 

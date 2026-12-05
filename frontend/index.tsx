@@ -89,7 +89,16 @@ const LOCALES = {
     setIntro: "Brew Hub adds its own tab to Millennium's settings, next to Plugins.",
     setOpen: "Open Brew Hub",
     tabUnofficial: "Unofficial",
-    unofficialNote: "Plugins from GitHub repositories. Brew Hub installs the latest release (.zip or .star) and tells you when a new one is out. steambrew.app does not review these: only add ones you trust.",
+    unofficialNote: "Plugins and themes from GitHub repositories. A plugin installs its latest release (.zip or .star), a theme installs from the repository's newest commit, and Brew Hub tells you when there is a newer one. steambrew.app does not review these: only add ones you trust.",
+    kindPlugin: "Plugin",
+    kindTheme: "Theme",
+    preRelease: "pre-release",
+    errOnSteambrew: "Already on steambrew.app: find it under Themes",
+    errOnSteambrewPlugin: "Already on steambrew.app: find it under Plugins",
+    errNoCommit: "No commit found",
+    errNoPath: "Could not find Millennium's folders",
+    setPreLabel: "Include pre-releases",
+    setPreDesc: "Unofficial plugins: also offer releases marked as pre-release, not only the latest full release.",
     unofficialEmpty: "No repositories added yet.",
     addPlaceholder: "GitHub link or owner/repo",
     add: "Add",
@@ -104,7 +113,7 @@ const LOCALES = {
     errDuplicate: "Already in the list",
     errNoAsset: "The latest release has no .zip or .star file",
     toastUpdatedTitle: "{0} updated",
-    toastUpdated: "Restart Steam to run the new version.",
+    toastUpdated: "The new version is now running.",
     detectedTitle: "Installed, not on steambrew.app",
     detectedNote: "Plugins found on this computer that steambrew.app does not list. Link a GitHub repository to follow its releases and get updates.",
     linkRepo: "Link",
@@ -977,19 +986,20 @@ async function load(kind, force) {
 async function refreshInstalled() {
   try {
     const [themes, plugins, active] = await Promise.all([core('Core_FindAllThemes')(), core('Core_FindAllPlugins')(), core('Core_GetActiveTheme')()]);
-    const t = {}, p = {};
+    const t = {}, p = {}, f = {};
     (Array.isArray(themes) ? themes : []).forEach(x => {
+      if (x && x.native) f[x.native] = { name: x.data && x.data.name ? String(x.data.name) : String(x.native) };
       const g = x && x.data && x.data.github;
       if (g && g.owner && (g.repo_name || g.repo)) t[pairKey(g.owner, g.repo_name || g.repo)] = { native: x.native, name: x.data.name };
     });
     (Array.isArray(plugins) ? plugins : []).forEach(x => { if (x && x.data && x.data.name) p[x.data.name] = { enabled: !!x.enabled, version: x.data.version != null ? String(x.data.version) : '', title: x.data.common_name ? String(x.data.common_name) : '' }; });
-    const next = { themes: t, plugins: p, active: active && active.native ? String(active.native) : '' };
+    const next = { themes: t, folders: f, plugins: p, active: active && active.native ? String(active.native) : '' };
     const sig = JSON.stringify(next);
     if (sig === store.installedSig) return; // nothing changed: no re-render
     store.installed = next; store.installedSig = sig;
   } catch (e) {
     log('could not read what is installed', e);
-    if (!store.installed) store.installed = { themes: {}, plugins: {}, active: '' };
+    if (!store.installed) store.installed = { themes: {}, folders: {}, plugins: {}, active: '' };
   }
   emit();
 }
@@ -1014,7 +1024,7 @@ function friendlyStatus(raw) {
 
 const countDownload = (kind, id) => { try { Promise.resolve(backend.bh_get('/api/bump/' + kind + '/' + id)).catch(() => {}); } catch (e) { /* the counter is optional */ } };
 
-async function runInstall(item, key, start, probe, afterOk, onDone) {
+async function runInstall(item, key, start, probe, afterOk, onDone, finish) {
   setOp(key, { state: 'working', status: t('statusStarting'), progress: 0, msg: '' });
   hookEmitter(); // before the install starts, so no progress event is missed
   starting++;
@@ -1025,10 +1035,19 @@ async function runInstall(item, key, start, probe, afterOk, onDone) {
     afterOk();
     const out = await waitForOp(res.opId || 0, ev => setOp(key, { status: friendlyStatus(ev.status), progress: ev.progress }), probe);
     await refreshInstalled();
-    if (out.ok) { if (onDone) { try { onDone(); } catch (e) { /* ignore */ } } setOp(key, { state: 'done', status: '', progress: 100 }); notifyInstalled(item); }
-    else setOp(key, { state: 'error', msg: friendlyStatus(out.msg) || t('errFailed') });
+    if (out.ok) {
+      if (onDone) await onDone();
+      setOp(key, { state: 'done', status: '', progress: 100 });
+      notifyInstalled(item);
+      // last: switching a plugin on again makes Millennium reload the UI
+      if (finish) { try { await finish(true); } catch (e) { /* ignore */ } }
+    } else {
+      if (finish) { try { await finish(false); } catch (e) { /* ignore */ } }
+      setOp(key, { state: 'error', msg: friendlyStatus(out.msg) || t('errFailed') });
+    }
   } catch (e) {
     await refreshInstalled();
+    if (finish) { try { await finish(false); } catch (e2) { /* ignore */ } }
     setOp(key, { state: 'error', msg: String(e && e.message || e) });
   }
 }
@@ -1071,9 +1090,15 @@ function readUnofficial() {
   try {
     const v = JSON.parse(localStorage.getItem(UNOFFICIAL_KEY) || '[]');
     return (Array.isArray(v) ? v : []).filter(x => x && typeof x.owner === 'string' && typeof x.repo === 'string')
-      .map(x => ({ owner: x.owner, repo: x.repo, folder: typeof x.folder === 'string' ? x.folder : '', version: typeof x.version === 'string' ? x.version : '' }));
+      .map(x => ({ owner: x.owner, repo: x.repo, kind: x.kind === 'theme' ? 'theme' : 'plugin', folder: typeof x.folder === 'string' ? x.folder : '', version: typeof x.version === 'string' ? x.version : '', commit: typeof x.commit === 'string' ? x.commit : '' }));
   } catch (e) { return []; }
 }
+// a theme or plugin that is on steambrew.app belongs in the Themes or Plugins tab: hide it here (only once that steambrew list has loaded)
+function listedOnSteambrew(e) {
+  const d = store.data[e.kind === 'theme' ? 'themes' : 'plugins'];
+  return d.state === 'ready' && d.items.some(i => pairKey(i.owner, i.repo) === pairKey(e.owner, e.repo));
+}
+const unofficialList = () => store.unofficial.list.filter(e => !listedOnSteambrew(e));
 function saveUnofficial() { try { localStorage.setItem(UNOFFICIAL_KEY, JSON.stringify(store.unofficial.list)); } catch (e) { /* kept for this session only */ } }
 store.unofficial.list = readUnofficial();
 
@@ -1088,13 +1113,18 @@ function parseRepo(text) {
   return { owner: m[1], repo: m[2] };
 }
 
-// numeric versions only ("v1.2.3", "1.2"); null when either side is not one, so an odd tag never claims an update
+// numeric versions only ("v1.2.3", "1.2"); null when either side is not one, so an odd tag never claims an update.
+// With the same numbers, a pre-release suffix ("1.2.0-beta.1") ranks below the plain release
 function cmpVer(a, b) {
-  const num = v => { const m = String(v == null ? '' : v).trim().match(/^v?(\d+(?:\.\d+)*)/i); return m ? m[1].split('.').map(Number) : null; };
+  const num = v => { const m = String(v == null ? '' : v).trim().match(/^v?(\d+(?:\.\d+)*)(.*)$/i); return m ? { n: m[1].split('.').map(Number), pre: (m[2].match(/^[-+_.]?(?:alpha|beta|rc|pre|dev|preview|a|b)[\w.-]*/i) || [''])[0] } : null; };
   const x = num(a), y = num(b);
   if (!x || !y) return null;
-  for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d > 0 ? 1 : -1; }
-  return 0;
+  for (let i = 0; i < Math.max(x.n.length, y.n.length); i++) { const d = (x.n[i] || 0) - (y.n[i] || 0); if (d) return d > 0 ? 1 : -1; }
+  if (x.pre === y.pre) return 0;
+  if (!x.pre) return 1;
+  if (!y.pre) return -1;
+  const c = x.pre.localeCompare(y.pre, undefined, { numeric: true });
+  return c > 0 ? 1 : c < 0 ? -1 : 0;
 }
 
 // the release file to install: a .zip or .star, never a source archive; a .zip first, then the one named like the repository
@@ -1114,9 +1144,28 @@ function findFolder(entry, release) {
   return Object.keys(plugins).find(n => want.has(normName(n)) || (plugins[n].title && want.has(normName(plugins[n].title)))) || '';
 }
 
+// installed theme folder for a repository: the one noted at install, else a folder named like the repository
+function findThemeFolder(entry) {
+  const folders = store.installed ? store.installed.folders || {} : {};
+  if (entry.folder && folders[entry.folder]) return entry.folder;
+  return Object.keys(folders).find(n => normName(n) === normName(entry.repo)) || '';
+}
+
+const shortSha = v => String(v || '').slice(0, 7);
+const sameSha = (a, b) => { const x = String(a || '').toLowerCase(), y = String(b || '').toLowerCase(); return !!x && !!y && (x.startsWith(y) || y.startsWith(x)); };
+
+function themeState(entry, info, rel) {
+  const folder = findThemeFolder(entry);
+  const inst = folder ? { name: store.installed.folders[folder].name, title: store.installed.folders[folder].name, enabled: store.installed.active === folder, active: store.installed.active === folder } : null;
+  const sha = rel && rel.sha ? String(rel.sha) : '';
+  const have = entry.commit || '';
+  return { info, rel, folder, inst, have: shortSha(have), latest: shortSha(sha), sha, asset: !!sha, newer: !!inst && !!have && !!sha && !sameSha(have, sha), isTheme: true };
+}
+
 function unofficialState(entry) {
   const info = store.unofficial.info[keyOf(entry)] || {};
   const rel = info.release && typeof info.release === 'object' ? info.release : null;
+  if (entry.kind === 'theme') return themeState(entry, info, rel);
   const folder = findFolder(entry, rel);
   const inst = folder ? store.installed.plugins[folder] : null;
   // the version Millennium reports for the installed plugin; if we installed a newer release than it reports (an author who forgot to bump it), ours counts
@@ -1127,13 +1176,25 @@ function unofficialState(entry) {
   return { info, rel, folder, inst, have, latest, asset, newer: !!inst && !!have && !!latest && cmpVer(latest, have) === 1 };
 }
 
+const pluginsPath = async () => { try { const v = await core('Core_GetEnvironmentVar')('MILLENNIUM__PLUGINS_PATH'); return typeof v === 'string' ? v : ''; } catch (e) { return ''; } };
+async function readThemeCommit(entry) {
+  const folder = findThemeFolder(entry);
+  if (!folder) return;
+  try {
+    const m = await fromBackend(backend.bh_theme_meta(await pluginsPath(), folder));
+    if (m && m.commit) { entry.commit = String(m.commit); saveUnofficial(); }
+  } catch (e) { /* no metadata: no update is claimed */ }
+}
+
 async function checkRelease(entry, force) {
   const k = keyOf(entry), cur = store.unofficial.info[k];
   if (cur && cur.state === 'loading') return;
   if (!force && cur && cur.state === 'ready' && Date.now() - cur.at < CACHE_MS) return;
   store.unofficial.info[k] = { state: 'loading', at: cur ? cur.at : 0, release: cur ? cur.release : null, error: '' }; emit();
   try {
-    const rel = await withRetry(() => fromBackend(backend.bh_release(entry.owner, entry.repo)), 1);
+    const isTheme = entry.kind === 'theme';
+    const rel = await withRetry(() => fromBackend(isTheme ? backend.bh_commit(entry.owner, entry.repo) : backend.bh_release(entry.owner, entry.repo, !!settings.prerelease)), 1);
+    if (isTheme && !entry.commit) await readThemeCommit(entry);
     store.unofficial.info[k] = { state: 'ready', at: Date.now(), release: rel, error: '' };
   } catch (e) {
     store.unofficial.info[k] = { state: 'error', at: Date.now(), release: cur ? cur.release : null, error: String(e && e.message || e) };
@@ -1143,14 +1204,20 @@ async function checkRelease(entry, force) {
 }
 
 // returns an error text, or '' when the repository was added
-function addUnofficial(text) {
+// the kind (theme or plugin) is looked up on GitHub, so the add box takes either; resolves to { error } or { kind }
+async function addUnofficial(text) {
   const repo = parseRepo(text);
-  if (!repo) return t('errBadRepo');
-  if (store.unofficial.list.some(e => keyOf(e) === keyOf(repo))) return t('errDuplicate');
-  const entry = { owner: repo.owner, repo: repo.repo, folder: '', version: '' };
+  if (!repo) return { error: t('errBadRepo') };
+  if (store.unofficial.list.some(e => keyOf(e) === keyOf(repo))) return { error: t('errDuplicate') };
+  let kind = 'plugin';
+  try { kind = (await fromBackend(backend.bh_kind(repo.owner, repo.repo))).kind === 'theme' ? 'theme' : 'plugin'; }
+  catch (e) { return { error: String(e && e.message || e) }; }
+  if (store.unofficial.list.some(e => keyOf(e) === keyOf(repo))) return { error: t('errDuplicate') }; // added meanwhile
+  if (listedOnSteambrew({ kind, owner: repo.owner, repo: repo.repo })) return { error: t(kind === 'theme' ? 'errOnSteambrew' : 'errOnSteambrewPlugin') };
+  const entry = { owner: repo.owner, repo: repo.repo, kind, folder: '', version: '', commit: '' };
   store.unofficial.list.push(entry); saveUnofficial(); emit();
   checkRelease(entry, true);
-  return '';
+  return { kind };
 }
 
 // installed plugins that steambrew.app does not list and that no repository in the tab is linked to (only once the steambrew list has loaded, so nothing is wrongly shown while it is missing)
@@ -1158,7 +1225,7 @@ function detectedPlugins() {
   const inst = store.installed, listed = store.data.plugins;
   if (!inst || !listed || listed.state !== 'ready') return [];
   const known = new Set(listed.items.map(i => String(i.folder).toLowerCase()));
-  const claimed = new Set(store.unofficial.list.map(e => unofficialState(e).folder.toLowerCase()).filter(Boolean));
+  const claimed = new Set(store.unofficial.list.filter(e => e.kind !== 'theme').map(e => unofficialState(e).folder.toLowerCase()).filter(Boolean));
   return Object.keys(inst.plugins).filter(n => !known.has(n.toLowerCase()) && !claimed.has(n.toLowerCase())).sort((a, b) => a.localeCompare(b));
 }
 
@@ -1168,7 +1235,7 @@ function linkDetected(folder, text) {
   if (!repo) return t('errBadRepo');
   const existing = store.unofficial.list.find(e => keyOf(e) === keyOf(repo));
   if (existing) { existing.folder = folder; saveUnofficial(); emit(); checkRelease(existing, true); return ''; }
-  const entry = { owner: repo.owner, repo: repo.repo, folder, version: '' };
+  const entry = { owner: repo.owner, repo: repo.repo, kind: 'plugin', folder, version: '', commit: '' };
   store.unofficial.list.push(entry); saveUnofficial(); emit();
   checkRelease(entry, true);
   return '';
@@ -1181,15 +1248,45 @@ function removeUnofficial(entry) {
 }
 
 // installs the latest release, or installs it over the old one when updating
+// themes install from the repository's source at the newest commit: Millennium's installer downloads and extracts the archive, the backend moves it into the themes folder
+function installUnofficialTheme(entry, updating) {
+  const key = 'unofficial:' + keyOf(entry);
+  const s = unofficialState(entry);
+  const item = { kind: 'theme', id: keyOf(entry), name: entry.repo, updating: !!updating };
+  const wasActive = !!s.folder && !!store.installed && store.installed.active === s.folder;
+  let where = '';
+  return runInstall(item, key,
+    async () => {
+      if (!s.sha) throw new Error(t('errNoCommit'));
+      where = await pluginsPath();
+      if (!where) throw new Error(t('errNoPath'));
+      return core('Core_InstallPlugin')('https://codeload.github.com/' + entry.owner + '/' + entry.repo + '/zip/' + s.sha, 0);
+    },
+    () => Promise.resolve(false),
+    () => {},
+    async () => {
+      await fromBackend(backend.bh_theme_place(where, entry.owner, entry.repo, s.sha));
+      entry.folder = entry.repo; entry.commit = s.sha; saveUnofficial();
+      await refreshInstalled();
+    },
+    async ok => { if (ok && updating && wasActive) setTimeout(restartUI, 500); }); // the active theme's new files only show after a UI reload
+}
+
 function installUnofficial(entry, updating) {
+  if (entry.kind === 'theme') return installUnofficialTheme(entry, updating);
   const key = 'unofficial:' + keyOf(entry);
   const s = unofficialState(entry);
   const item = { kind: 'plugin', id: keyOf(entry), name: entry.repo, updating: !!updating };
   const before = new Set(Object.keys(store.installed ? store.installed.plugins : {}));
   const fresh = async () => { await refreshInstalled(); return Object.keys(store.installed.plugins).some(n => !before.has(n)); };
+  // like Millennium's own plugin updater: stop the running backend, replace the files, switch the plugin on again so it loads the new version
+  const folder = updating ? s.folder : '';
+  const wasOn = !!(folder && store.installed && store.installed.plugins[folder] && store.installed.plugins[folder].enabled);
+  let stopped = false;
   return runInstall(item, key,
     async () => {
       if (!s.asset) throw new Error(t('errNoAsset'));
+      if (wasOn) { await core('Core_KillPluginBackend')(folder); stopped = true; }
       return core('Core_InstallPlugin')(s.asset.url, s.asset.size);
     },
     () => (updating ? Promise.resolve(false) : fresh()),
@@ -1199,6 +1296,11 @@ function installUnofficial(entry, updating) {
       const added = Object.keys(store.installed ? store.installed.plugins : {}).filter(n => !before.has(n));
       if (added.length === 1) entry.folder = added[0];
       entry.version = s.latest; saveUnofficial();
+    },
+    async () => {
+      if (!stopped) return;
+      // switching the plugin on starts the new backend; then reload the UI so the new frontend runs too
+      try { await core('Core_ChangePluginStatus')(JSON.stringify([{ plugin_name: folder, enabled: true }])); } finally { setTimeout(restartUI, 500); }
     });
 }
 
@@ -1230,7 +1332,11 @@ async function applyTheme(native) {
 /* ═════════════ settings and notifications ═════════════ */
 
 const readFlag = (key, fallback) => { try { const v = localStorage.getItem(key); return v === null ? fallback : v === '1'; } catch (e) { return fallback; } };
-const settings = { notify: readFlag('brewhub:notify', readFlag('storefront:notify', true)) };
+const settings = { notify: readFlag('brewhub:notify', readFlag('storefront:notify', true)), prerelease: readFlag('brewhub:prerelease', false) };
+function setPrerelease(on) {
+  settings.prerelease = !!on; try { localStorage.setItem('brewhub:prerelease', on ? '1' : '0'); } catch (e) { /* kept for this session only */ }
+  store.unofficial.info = {}; emit(); // releases are looked up again with the new setting
+}
 function setNotify(on) { settings.notify = !!on; try { localStorage.setItem('brewhub:notify', on ? '1' : '0'); } catch (e) { /* kept for this session only */ } }
 
 // Steam's notification toast, the way Millennium raises its own update toasts (toaster.toast)
@@ -2045,8 +2151,10 @@ function UnofficialCard(props) {
   const op = store.ops['unofficial:' + keyOf(entry)] || {};
   const s = unofficialState(entry);
   const loading = s.info.state === 'loading';
-  const meta = [t('by', entry.owner), s.have ? t('installedVer', s.have) : ''].filter(Boolean).join(' · ');
-  const stats = [s.latest ? t('latestVer', s.latest) : '', s.rel && s.rel.published ? t('updatedOn', day(s.rel.published)) : ''].filter(Boolean).join(' · ');
+  const isTheme = !!s.isTheme;
+  const meta = [t('by', entry.owner), isTheme ? t('kindTheme') : '', s.have ? t('installedVer', s.have) : ''].filter(Boolean).join(' · ');
+  const when = s.rel ? (isTheme ? s.rel.date : s.rel.published) : '';
+  const stats = [s.latest ? t('latestVer', s.latest + (s.rel && s.rel.prerelease ? ' (' + t('preRelease') + ')' : '')) : '', when ? t('updatedOn', day(when)) : ''].filter(Boolean).join(' · ');
   let line = '';
   if (loading && !s.rel) line = t('checking');
   else if (s.info.state === 'error') line = s.info.error;
@@ -2062,6 +2170,7 @@ function UnofficialCard(props) {
       h('div', { className: 'bh-bar' }, h('div', { className: 'bh-fill', style: { width: Math.max(2, Math.min(100, op.progress || 0)) + '%' } })));
   } else if (!store.installed) action = h('div', { className: 'bh-act' }, h(Btn, { disabled: true }, t('loading')));
   else if (s.inst && s.newer && s.asset) action = h('div', { className: 'bh-act' }, h(Btn, { onClick: () => installUnofficial(entry, true) }, op.state === 'error' ? t('retry') : t('update')), failed);
+  else if (s.inst && isTheme) action = h('div', { className: 'bh-act' }, s.inst.active ? h(Btn, { disabled: true }, t('active')) : h(Btn, { onClick: () => applyTheme(s.folder) }, t('useTheme')));
   else if (s.inst) action = h('div', { className: 'bh-act' }, s.inst.enabled ? h(Btn, { disabled: true }, t('enabled')) : h(Btn, { onClick: () => enablePlugin(s.folder) }, t('enable')));
   else if (s.asset) action = h('div', { className: 'bh-act' }, h(Btn, { onClick: () => installUnofficial(entry, false) }, op.state === 'error' ? t('retry') : t('install')), failed);
   else action = h('div', { className: 'bh-act' }, h(Btn, { disabled: true }, loading ? t('checking') : t('install')));
@@ -2095,14 +2204,26 @@ function DetectedCard(props) {
 function UnofficialPane() {
   const [text, setText] = React.useState('');
   const [err, setErr] = React.useState('');
-  const submit = () => { const e = addUnofficial(text); if (e) setErr(e); else { setErr(''); setText(''); } };
-  const list = store.unofficial.list;
-  const detected = detectedPlugins();
+  const [kind, setKind] = React.useState(() => { try { return sessionStorage.getItem('brewhub-unofficial-kind') === 'theme' ? 'theme' : 'plugin'; } catch (e) { return 'plugin'; } });
+  const pickKind = k => { setKind(k); setErr(''); try { sessionStorage.setItem('brewhub-unofficial-kind', k); } catch (e) { /* ignore */ } };
+  const [busy, setBusy] = React.useState(false);
+  const submit = async () => {
+    if (busy || !text.trim()) return;
+    setBusy(true); setErr('');
+    const r = await addUnofficial(text);
+    setBusy(false);
+    if (r.error) setErr(r.error); else { setText(''); pickKind(r.kind); } // show the view it landed in
+  };
+  const kindOf = e => (e.kind === 'theme' ? 'theme' : 'plugin');
+  const list = unofficialList().filter(e => kindOf(e) === kind);
+  const count = k => unofficialList().filter(e => kindOf(e) === k).length;
+  const detected = kind === 'plugin' ? detectedPlugins() : [];
   return h(React.Fragment, null,
     h('div', { className: 'bh-note' }, t('unofficialNote')),
+    h('div', { className: 'bh-pills' }, [['plugin', 'kindPlugin'], ['theme', 'kindTheme']].map(o => h('div', { key: o[0], role: 'button', className: 'bh-pill' + (kind === o[0] ? ' bh-on' : ''), onClick: () => pickKind(o[0]) }, t(o[1]) + (count(o[0]) ? ' (' + count(o[0]) + ')' : '')))),
     h('div', { className: 'bh-bar2' },
       h('input', { className: 'bh-input bh-addinput', value: text, placeholder: t('addPlaceholder'), onChange: e => { setText(e.target.value); setErr(''); }, onKeyDown: e => { if (e.key === 'Enter') submit(); } }),
-      h('div', { className: 'bh-addbtn' }, h(Btn, { onClick: submit, disabled: !text.trim() }, t('add')))),
+      h('div', { className: 'bh-addbtn' }, h(Btn, { onClick: submit, disabled: busy || !text.trim() }, busy ? t('checking') : t('add')))),
     err ? h('div', { className: 'bh-err' }, err) : null,
     list.length ? h('div', { className: 'bh-grid' }, list.map(e => h(UnofficialCard, { key: keyOf(e), entry: e }))) : h('div', { className: 'bh-empty' }, t('unofficialEmpty')),
     detected.length ? h('div', { className: 'bh-name' }, t('detectedTitle')) : null,
@@ -2118,7 +2239,7 @@ function BrewHubView() {
   const [filter, setFilter] = React.useState('all');
   const pick = id => { setSection(id); setFilter('all'); try { sessionStorage.setItem('brewhub-section', id); } catch (e) { /* ignore */ } };
 
-  React.useEffect(() => { if (section === 'unofficial') { store.unofficial.list.forEach(e => checkRelease(e, false)); load('plugins', false); } else load(section, false); }, [section]);
+  React.useEffect(() => { if (section === 'unofficial') { Promise.all([load('themes', false), load('plugins', false)]).then(() => unofficialList().forEach(e => checkRelease(e, false))); } else load(section, false); }, [section]);
   // what is installed changes outside of this tab too (Millennium's own Themes and Plugins tabs): look again on opening, on focus and every few seconds
   React.useEffect(() => {
     let busy = false;
@@ -2137,10 +2258,10 @@ function BrewHubView() {
 
   const unofficial = section === 'unofficial';
   const data = store.data[section] || { state: 'ready', items: [], at: 0, error: '' };
-  const busy = unofficial ? store.unofficial.list.some(e => (store.unofficial.info[keyOf(e)] || {}).state === 'loading') : data.state === 'loading';
+  const busy = unofficial ? unofficialList().some(e => (store.unofficial.info[keyOf(e)] || {}).state === 'loading') : data.state === 'loading';
   const shown = arrange(data.items, query, sort, filter);
   const tab = (id, label) => h('div', { key: id, role: 'button', className: 'bh-tab' + (section === id ? ' bh-on' : ''), onClick: () => pick(id) },
-    label + (id === 'unofficial' ? (store.unofficial.list.length ? ' (' + store.unofficial.list.length + ')' : '') : store.data[id].state === 'ready' ? ' (' + store.data[id].items.length + ')' : ''));
+    label + (id === 'unofficial' ? (unofficialList().length ? ' (' + unofficialList().length + ')' : '') : store.data[id].state === 'ready' ? ' (' + store.data[id].items.length + ')' : ''));
 
   let body;
   if (data.state === 'loading' && !data.items.length) body = h('div', { className: 'bh-empty' }, t('loadingList'));
@@ -2151,7 +2272,7 @@ function BrewHubView() {
   return h('div', { className: 'bh-root' },
     h('style', null, CSS),
     h('div', { className: 'bh-bar1' }, tab('themes', t('tabThemes')), tab('plugins', t('tabPlugins')), tab('unofficial', t('tabUnofficial')), h('div', { className: 'bh-grow' }),
-      h('div', { style: { width: 110 } }, h(Btn, { onClick: () => { if (unofficial) store.unofficial.list.forEach(e => checkRelease(e, true)); else load(section, true); refreshInstalled(); }, disabled: busy }, busy ? t('loading') : t('refresh')))),
+      h('div', { style: { width: 110 } }, h(Btn, { onClick: () => { if (unofficial) unofficialList().forEach(e => checkRelease(e, true)); else load(section, true); refreshInstalled(); }, disabled: busy }, busy ? t('loading') : t('refresh')))),
     unofficial ? h(UnofficialPane) : h(React.Fragment, null,
       h('div', { className: 'bh-bar2' },
         h('div', { className: 'bh-pills' }, SORTS.map(o => h('div', { key: o[0], role: 'button', className: 'bh-pill' + (sort === o[0] ? ' bh-on' : ''), onClick: () => setSort(o[0]) }, t(o[1])))),
@@ -2496,7 +2617,7 @@ const CLASS_DOCS = [
   },
   {
     "group": "Unofficial tab",
-    "blurb": "Plugins added from GitHub repositories. Its cards use the card classes above.",
+    "blurb": "Plugins and themes added from GitHub repositories. Its cards use the card classes above; the Plugin/Theme choice uses .bh-pills and .bh-pill.",
     "items": [
       {
         "selector": ".bh-note",
@@ -2632,6 +2753,7 @@ const SETTINGS_CSS = `
 
 function SettingsPanel() {
   const [notify, setNotifyState] = React.useState(settings.notify);
+  const [pre, setPre] = React.useState(settings.prerelease);
   const [open, setOpen] = React.useState({}); // group name -> expanded; every section starts collapsed
   const [copied, setCopied] = React.useState('');
   const [manual, setManual] = React.useState(''); // text to copy by hand when the clipboard refuses
@@ -2671,6 +2793,9 @@ function SettingsPanel() {
     Toggle
       ? h(Toggle, { key: 'notify', label: t('setNotifyLabel'), description: t('setNotifyDesc'), checked: notify, onChange: v => { setNotify(v); setNotifyState(!!v); } })
       : h('label', { key: 'notify' }, h('input', { type: 'checkbox', checked: notify, onChange: e => { setNotify(e.target.checked); setNotifyState(e.target.checked); } }), ' ' + t('setNotifyLabel')),
+    Toggle
+      ? h(Toggle, { key: 'pre', label: t('setPreLabel'), description: t('setPreDesc'), checked: pre, onChange: v => { setPrerelease(v); setPre(!!v); } })
+      : h('label', { key: 'pre' }, h('input', { type: 'checkbox', checked: pre, onChange: e => { setPrerelease(e.target.checked); setPre(e.target.checked); } }), ' ' + t('setPreLabel')),
     row('intro', { label: 'Brew Hub', description: t('setIntro') }, h(Btn, { onClick: goTo, style: small }, t('setOpen'))),
     row('theming', { label: 'Theming Brew Hub', description: "Brew Hub is made from Steam's own buttons and plain elements, so most themes need nothing extra. To refine it, use the class names below. Click a selector to copy it." }, null),
     row('copyall', { label: 'CSS skeleton', description: 'Every selector below with an empty rule and a comment, ready to paste into your theme.' }, h(Btn, { onClick: e => copy(cssSkeleton(), 'CSS skeleton copied', e), style: small }, 'Copy CSS')),
