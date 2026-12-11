@@ -5,6 +5,7 @@
 A [Millennium](https://steambrew.app) plugin that adds a **Brew Hub** tab to Millennium's settings, next to Plugins. It lists the themes and plugins from [steambrew.app](https://steambrew.app) and installs them using Millennium's own installer. No plugin ID to copy and paste.
 
 <p>
+  <img src="https://img.shields.io/github/v/release/madmaxgrey/BrewHub?style=flat&color=b062fd&labelColor=14101f" />
   <img src="https://img.shields.io/github/stars/madmaxgrey/BrewHub?style=flat&color=b062fd&labelColor=14101f" />
   <img src="https://img.shields.io/github/downloads/madmaxgrey/BrewHub/total?style=flat&color=b062fd&labelColor=14101f" />
   <img src="https://img.shields.io/github/license/madmaxgrey/BrewHub?style=flat&color=b062fd&labelColor=14101f" />
