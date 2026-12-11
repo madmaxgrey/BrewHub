@@ -1,6 +1,6 @@
 <div align="center">
 
-
+<img src="assets/banner.svg" alt="Brew Hub" width="100%" />
 
 ### Browse and install Steam themes and plugins in one click
 
@@ -110,3 +110,9 @@ bun run build
 ## 📄 License
 
 MIT, see [LICENSE](LICENSE).
+
+<div align="center">
+
+<img src="assets/footer.svg" alt="" width="100%" />
+
+</div>
