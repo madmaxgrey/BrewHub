@@ -5,9 +5,10 @@
 A [Millennium](https://steambrew.app) plugin that adds a **Brew Hub** tab to Millennium's settings, next to Plugins. It lists the themes and plugins from [steambrew.app](https://steambrew.app) and installs them using Millennium's own installer. No plugin ID to copy and paste.
 
 <p>
-  <img src="https://img.shields.io/github/stars/madmaxgrey/BrewHub?style=for-the-badge&color=22d3ee&labelColor=0b0f1a" />
-  <img src="https://img.shields.io/github/license/madmaxgrey/BrewHub?style=for-the-badge&color=22d3ee&labelColor=0b0f1a" />
-  <img src="https://img.shields.io/badge/Windows%20%7C%20Linux-0b0f1a?style=for-the-badge&logo=steam&logoColor=white" />
+  <img src="https://img.shields.io/github/stars/madmaxgrey/BrewHub?style=flat-square&color=22d3ee&labelColor=0b0f1a" />
+  <img src="https://img.shields.io/github/downloads/madmaxgrey/BrewHub/total?style=flat-square&color=22d3ee&labelColor=0b0f1a" />
+  <img src="https://img.shields.io/github/license/madmaxgrey/BrewHub?style=flat-square&color=22d3ee&labelColor=0b0f1a" />
+  <img src="https://img.shields.io/badge/Windows%20%7C%20Linux-0b0f1a?style=flat-square&logo=steam&logoColor=white" />
 </p>
 
 [**Features**](#-features) · [**Install**](#-install) · [**Translations**](#-translations) · [**Notes**](#-notes) · [**Build**](#-build)
@@ -18,9 +19,7 @@ A [Millennium](https://steambrew.app) plugin that adds a **Brew Hub** tab to Mil
 
 </div>
 
----
-
-## ✨ Features
+### ✨ Features
 
 **Browse**
 - Two sections, **Themes** and **Plugins**, laid out like steambrew.app: sort pills, a filter (all, installed, not installed, theme tags) and search
@@ -45,7 +44,7 @@ A [Millennium](https://steambrew.app) plugin that adds a **Brew Hub** tab to Mil
 - For theme authors: every `bh-…` class name and CSS variable is listed in Millennium → Plugins → Brew Hub, with click-to-copy selectors and a CSS skeleton
 - Works with any theme, on Windows and Linux
 
-## 📦 Install
+### 📦 Install
 
 Grab the `.star` from [**Releases**](https://github.com/madmaxgrey/BrewHub/releases), or build it (see [Build](#-build)), and copy it into Millennium's plugins folder:
 
@@ -56,7 +55,7 @@ Grab the `.star` from [**Releases**](https://github.com/madmaxgrey/BrewHub/relea
 
 Enable **Brew Hub** under Millennium → Plugins and restart Steam if asked.
 
-## 🌍 Translations
+### 🌍 Translations
 
 Brew Hub follows Steam's language: German, French, Spanish, Brazilian Portuguese, Russian, Chinese (simplified and traditional), Japanese, Korean and Polish. Everything else shows English. The translations are machine-quality, so corrections are welcome.
 
@@ -69,7 +68,7 @@ Edit the `LOCALES` block in `frontend/index.tsx`: copy the `english` block, rena
 
 </details>
 
-## 📝 Notes
+### 📝 Notes
 
 > [!IMPORTANT]
 > Millennium has no way to add settings tabs, so Brew Hub patches Millennium's settings page and calls its internal installer functions. A Millennium update can change either. If the tab is missing, run `__brewhub.diagnose()` in the Steam UI console and include the result in your bug report.
@@ -96,7 +95,7 @@ Run these in the Steam UI console:
 
 </details>
 
-## 🔨 Build
+### 🔨 Build
 
 Needs [Bun](https://bun.sh) 1.4.3 or newer.
 
@@ -105,7 +104,7 @@ bun install
 bun run build
 ```
 
-## 📄 License
+### 📄 License
 
 MIT, see [LICENSE](LICENSE).
 
