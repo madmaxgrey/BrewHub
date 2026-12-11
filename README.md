@@ -5,10 +5,10 @@
 A [Millennium](https://steambrew.app) plugin that adds a **Brew Hub** tab to Millennium's settings, next to Plugins. It lists the themes and plugins from [steambrew.app](https://steambrew.app) and installs them using Millennium's own installer. No plugin ID to copy and paste.
 
 <p>
-  <img src="https://img.shields.io/github/stars/madmaxgrey/BrewHub?style=flat-square&color=22d3ee&labelColor=0b0f1a" />
-  <img src="https://img.shields.io/github/downloads/madmaxgrey/BrewHub/total?style=flat-square&color=22d3ee&labelColor=0b0f1a" />
-  <img src="https://img.shields.io/github/license/madmaxgrey/BrewHub?style=flat-square&color=22d3ee&labelColor=0b0f1a" />
-  <img src="https://img.shields.io/badge/Windows%20%7C%20Linux-0b0f1a?style=flat-square&logo=steam&logoColor=white" />
+  <img src="https://img.shields.io/github/stars/madmaxgrey/BrewHub?style=flat&color=b062fd&labelColor=14101f" />
+  <img src="https://img.shields.io/github/downloads/madmaxgrey/BrewHub/total?style=flat&color=b062fd&labelColor=14101f" />
+  <img src="https://img.shields.io/github/license/madmaxgrey/BrewHub?style=flat&color=b062fd&labelColor=14101f" />
+  <img src="https://img.shields.io/badge/Windows%20%7C%20Linux-14101f?style=flat&logo=steam&logoColor=white" />
 </p>
 
 [**Features**](#-features) · [**Install**](#-install) · [**Translations**](#-translations) · [**Notes**](#-notes) · [**Build**](#-build)
