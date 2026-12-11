@@ -2,8 +2,6 @@
 
 <img src="assets/banner.svg" alt="Brew Hub" width="100%" />
 
-### Browse and install Steam themes and plugins in one click
-
 A [Millennium](https://steambrew.app) plugin that adds a **Brew Hub** tab to Millennium's settings, next to Plugins. It lists the themes and plugins from [steambrew.app](https://steambrew.app) and installs them using Millennium's own installer. No plugin ID to copy and paste.
 
 <p>
