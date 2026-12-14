@@ -72,7 +72,7 @@ Edit the `LOCALES` block in `frontend/index.tsx`: copy the `english` block, rena
 ### 📝 Notes
 
 > [!IMPORTANT]
-> Millennium has no way to add settings tabs, so Brew Hub patches Millennium's settings page and calls its internal installer functions. A Millennium update can change either. If the tab is missing, run `__brewhub.diagnose()` in the Steam UI console and include the result in your bug report.
+> Millennium has no way to add settings tabs, so Brew Hub patches Millennium's settings page and calls its internal installer functions. A Millennium update can change either. If the tab is missing, run `__brewhub.diagnose()` in the SharedJSContext console (steps under Console helpers below) and include the result in your bug report.
 
 - Needs Millennium 3.6.2 or newer
 - The lists come from steambrew.app, fetched by the plugin's backend because Steam's UI cannot read them directly (no CORS header). The site sometimes times out, and **Refresh** tries again
@@ -84,7 +84,18 @@ Edit the `LOCALES` block in `frontend/index.tsx`: copy the `english` block, rena
 
 <br>
 
-Run these in the Steam UI console:
+These run in the **SharedJSContext** console, which needs Steam in dev mode:
+
+1. Fully close Steam, then start it with the `-dev` flag. On Windows, this PowerShell command does it for you:
+
+   ```powershell
+   & "$((gp 'HKLM:\SOFTWARE\WOW6432Node\Valve\Steam').InstallPath)\steam.exe" -dev
+   ```
+
+   Otherwise start Steam yourself with the `-dev` flag (for example `steam -dev`).
+2. In your browser, open `http://localhost:8080`.
+3. Click **SharedJSContext** and open its **Console** tab.
+4. Paste a command below and press Enter.
 
 | Command | What it does |
 | :-- | :-- |
