@@ -242,37 +242,183 @@ function bh_theme_meta(plugins_path, folder)
     return json.encode({ commit = m.commit:lower() })
 end
 
--- moves a downloaded repository archive (extracted into the plugins folder by Millennium's installer) into the themes folder
+-- Millennium's own installer only downloads from steambrew.app, so GitHub downloads are done here
+
+local function paths_ok(plugins_path)
+    if not fs_ok or type(fs) ~= "table" then return nil, "the fs module is not available" end
+    if not http_ok or type(http) ~= "table" or type(http.download) ~= "function" then return nil, "this Millennium cannot download files" end
+    if type(plugins_path) ~= "string" or plugins_path == "" or plugins_path:find("..", 1, true) then return nil, "bad plugins path" end
+    if not fs.is_directory(plugins_path) then return nil, "plugins folder not found" end
+    return true
+end
+
+-- a plain .star file name, no folders
+local function valid_star(v) return type(v) == "string" and v:match('^[^/\\:%*%?"<>|]+%.star$') ~= nil and v:sub(1, 1) ~= "." end
+
+local function release_url(v) return type(v) == "string" and v:match("^https://github%.com/[%w%-%._]+/[%w%-%._]+/releases/download/[^%s\"]+$") ~= nil end
+
+local function download(url, dest)
+    local ok, res, err = pcall(http.download, url, dest, { timeout = 180, user_agent = "Brew-Hub" })
+    if ok and type(res) == "table" and res.status == 200 and (res.bytes_written or 0) > 0 then return true end
+    fs.remove(dest)
+    if not ok then return nil, tostring(res) end
+    if type(res) == "table" then return nil, "download failed (HTTP " .. tostring(res.status) .. ")" end
+    return nil, "download failed: " .. tostring(err)
+end
+
+-- unzips with the system's own tools: tar ships with Windows 10 and later
+local function extract(zip, dir)
+    if not utils_ok or type(utils) ~= "table" or type(utils.exec) ~= "function" then return nil, "the utils module is not available" end
+    for _, p in ipairs({ zip, dir }) do
+        if p:find('["`$%%\r\n]') then return nil, "the Millennium folder path has characters that cannot be used" end
+    end
+    local cmds
+    if package.config:sub(1, 1) == "\\" then
+        cmds = { '%SystemRoot%\\System32\\tar.exe -xf "' .. zip .. '" -C "' .. dir .. '"' }
+    else
+        local env = "env -u LD_LIBRARY_PATH -u LD_PRELOAD "
+        cmds = {
+            env .. 'unzip -oq "' .. zip .. '" -d "' .. dir .. '"',
+            env .. 'bsdtar -xf "' .. zip .. '" -C "' .. dir .. '"',
+            env .. 'python3 -m zipfile -e "' .. zip .. '" "' .. dir .. '"',
+        }
+    end
+    for _, cmd in ipairs(cmds) do
+        local ok, _, code = pcall(utils.exec, cmd)
+        if ok and code == 0 then return true end
+    end
+    return nil, "could not extract the archive"
+end
+
+-- downloads a zip into a scratch folder beside the plugins folder; returns the scratch folder and the unzipped folder
+local function fetch_zip(plugins_path, url)
+    local tmp = fs.join(fs.parent_path(plugins_path), "brewhub-tmp")
+    local out = fs.join(tmp, "files")
+    fs.remove_all(tmp)
+    fs.create_directories(out)
+    local zip = fs.join(tmp, "download.zip")
+    local ok, err = download(url, zip)
+    if ok then ok, err = extract(zip, out) end
+    if not ok then
+        fs.remove_all(tmp)
+        return nil, err
+    end
+    return tmp, out
+end
+
+-- a .star release goes straight into the plugins folder; the old file is kept as .bak until Millennium has read the new one
+---@ffi
+---@param plugins_path string
+---@param url string
+---@param name string
+---@param replace boolean
+---@return string
+function bh_star_install(plugins_path, url, name, replace)
+    local ok, err = paths_ok(plugins_path)
+    if not ok then return fail(err) end
+    if not release_url(url) or not valid_star(name) then return fail("bad download") end
+    local dest = fs.join(plugins_path, name)
+    local part, bak = dest .. ".part", dest .. ".bak"
+    local exists = fs.is_file(dest)
+    if exists and not replace then return fail("a file named " .. name .. " is already in the plugins folder") end
+    ok, err = download(url, part)
+    if not ok then return fail(err) end
+    fs.remove(bak)
+    if exists and not fs.rename(dest, bak) then
+        fs.remove(part)
+        return fail("could not replace " .. name)
+    end
+    if not fs.rename(part, dest) then
+        if exists then fs.rename(bak, dest) end
+        fs.remove(part)
+        return fail("could not save " .. name)
+    end
+    return json.encode({ ok = true })
+end
+
+-- keep = the new file is good: drop the backup. Otherwise put the old one back
+---@ffi
+---@param plugins_path string
+---@param name string
+---@param keep boolean
+---@return string
+function bh_star_finish(plugins_path, name, keep)
+    local ok, err = paths_ok(plugins_path)
+    if not ok then return fail(err) end
+    if not valid_star(name) then return fail("bad file name") end
+    local dest = fs.join(plugins_path, name)
+    local bak = dest .. ".bak"
+    if keep then
+        fs.remove(bak)
+    else
+        fs.remove(dest)
+        if fs.is_file(bak) then fs.rename(bak, dest) end
+    end
+    return json.encode({ ok = true })
+end
+
+-- a .zip release: its plugin folders (and .star files) are copied into the plugins folder
+---@ffi
+---@param plugins_path string
+---@param url string
+---@return string
+function bh_zip_install(plugins_path, url)
+    local ok, err = paths_ok(plugins_path)
+    if not ok then return fail(err) end
+    if not release_url(url) then return fail("bad download") end
+    local tmp, out = fetch_zip(plugins_path, url)
+    if not tmp then return fail(out) end
+    local found, problem = 0, nil
+    for _, e in ipairs(fs.list(out) or {}) do
+        local copied, cerr = true, nil
+        if e.is_directory and fs.is_file(fs.join(e.path, "plugin.json")) then
+            local dest = fs.join(plugins_path, e.name)
+            fs.create_directories(dest)
+            copied, cerr = fs.copy_recursive(e.path, dest)
+            found = found + 1
+        elseif e.is_file and valid_star(e.name) then
+            copied, cerr = fs.copy_recursive(e.path, fs.join(plugins_path, e.name))
+            found = found + 1
+        end
+        if not copied then problem = tostring(cerr) end
+    end
+    fs.remove_all(tmp)
+    if problem then return fail("could not copy the plugin: " .. problem) end
+    if found == 0 then return fail("the release holds no plugin") end
+    return json.encode({ ok = true })
+end
+
+-- a theme is the repository's source at one commit
 ---@ffi
 ---@param plugins_path string
 ---@param owner string
 ---@param repo string
 ---@param sha string
 ---@return string
-function bh_theme_place(plugins_path, owner, repo, sha)
+function bh_theme_install(plugins_path, owner, repo, sha)
     if not valid_name(owner) or not valid_name(repo) then return fail("bad repository") end
     if type(sha) ~= "string" or not sha:match("^%x+$") or #sha < 7 or #sha > 64 then return fail("bad commit") end
-    local dir, err = themes_dir(plugins_path)
+    local ok, err = paths_ok(plugins_path)
+    if not ok then return fail(err) end
+    local dir
+    dir, err = themes_dir(plugins_path)
     if not dir then return fail(err) end
-    if not utils_ok or type(utils) ~= "table" then return fail("the utils module is not available") end
-    -- GitHub names the top folder <repo>-<commit>; match it ignoring case in case the typed name differs
-    local want, src = (repo .. "-" .. sha):lower(), nil
-    local list = fs.list(plugins_path)
-    if type(list) == "table" then
-        for _, e in ipairs(list) do
-            if type(e) == "table" and e.is_directory and type(e.name) == "string" and e.name:lower() == want then src = e.path break end
-        end
+    local tmp, out = fetch_zip(plugins_path, "https://codeload.github.com/" .. owner .. "/" .. repo .. "/zip/" .. sha)
+    if not tmp then return fail(out) end
+    -- GitHub wraps everything in one <repo>-<commit> folder
+    local src
+    for _, e in ipairs(fs.list(out) or {}) do
+        if e.is_directory then src = e.path break end
     end
-    if not src then return fail("downloaded theme folder not found") end
-    if not fs.is_file(fs.join(src, "skin.json")) then
-        fs.remove_all(src)
+    if not src or not fs.is_file(fs.join(src, "skin.json")) then
+        fs.remove_all(tmp)
         return fail("not a Steam theme (no skin.json)")
     end
     local dest = fs.join(dir, repo)
     fs.create_directories(dest)
-    local ok, cerr = fs.copy_recursive(src, dest)
-    fs.remove_all(src)
-    if not ok then return fail("could not copy the theme: " .. tostring(cerr)) end
+    local copied, cerr = fs.copy_recursive(src, dest)
+    fs.remove_all(tmp)
+    if not copied then return fail("could not copy the theme: " .. tostring(cerr)) end
     -- same file Millennium writes, so its own update check keeps working
     utils.write_file(fs.join(dest, "metadata.json"), json.encode({ owner = owner, repo = repo, commit = sha:lower() }))
     return json.encode({ ok = true })

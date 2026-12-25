@@ -992,7 +992,7 @@ async function refreshInstalled() {
       const g = x && x.data && x.data.github;
       if (g && g.owner && (g.repo_name || g.repo)) t[pairKey(g.owner, g.repo_name || g.repo)] = { native: x.native, name: x.data.name };
     });
-    (Array.isArray(plugins) ? plugins : []).forEach(x => { if (x && x.data && x.data.name) p[x.data.name] = { enabled: !!x.enabled, version: x.data.version != null ? String(x.data.version) : '', title: x.data.common_name ? String(x.data.common_name) : '' }; });
+    (Array.isArray(plugins) ? plugins : []).forEach(x => { if (x && x.data && x.data.name) p[x.data.name] = { path: x.path ? String(x.path) : '', enabled: !!x.enabled, version: x.data.version != null ? String(x.data.version) : '', title: x.data.common_name ? String(x.data.common_name) : '' }; });
     const next = { themes: t, folders: f, plugins: p, active: active && active.native ? String(active.native) : '' };
     const sig = JSON.stringify(next);
     if (sig === store.installedSig) return; // nothing changed: no re-render
@@ -1033,7 +1033,7 @@ async function runInstall(item, key, start, probe, afterOk, onDone, finish) {
     try { res = await start(); } finally { starting--; }
     if (!res || !res.success) throw new Error((res && (res.message || res.error)) || t('errStart'));
     afterOk();
-    const out = await waitForOp(res.opId || 0, ev => setOp(key, { status: friendlyStatus(ev.status), progress: ev.progress }), probe);
+    const out = res.local ? { ok: true, msg: '' } : await waitForOp(res.opId || 0, ev => setOp(key, { status: friendlyStatus(ev.status), progress: ev.progress }), probe);
     await refreshInstalled();
     if (out.ok) {
       if (onDone) await onDone();
@@ -1248,24 +1248,42 @@ function removeUnofficial(entry) {
 }
 
 // installs the latest release, or installs it over the old one when updating
-// themes install from the repository's source at the newest commit: Millennium's installer downloads and extracts the archive, the backend moves it into the themes folder
+// GitHub release files are downloaded by the backend: Millennium's installer only accepts steambrew.app
+const baseName = p => String(p || '').split(/[\\/]/).pop();
+async function installAsset(asset, current) {
+  const where = await pluginsPath();
+  if (!where) throw new Error(t('errNoPath'));
+  if (!/\.star$/i.test(asset.name)) {
+    await fromBackend(backend.bh_zip_install(where, asset.url));
+    return;
+  }
+  // an update overwrites the installed .star, whatever the new release file is called
+  const name = /\.star$/i.test(current) ? baseName(current) : String(asset.name);
+  await fromBackend(backend.bh_star_install(where, asset.url, name, !!current));
+  await refreshInstalled();
+  const loaded = Object.values(store.installed.plugins).some((p: any) => baseName(p.path) === name);
+  await fromBackend(backend.bh_star_finish(where, name, loaded));
+  if (!loaded) throw new Error(t('errFailed'));
+}
+
+// themes install from the repository's source at the newest commit: the backend downloads it and puts it in the themes folder
 function installUnofficialTheme(entry, updating) {
   const key = 'unofficial:' + keyOf(entry);
   const s = unofficialState(entry);
   const item = { kind: 'theme', id: keyOf(entry), name: entry.repo, updating: !!updating };
   const wasActive = !!s.folder && !!store.installed && store.installed.active === s.folder;
-  let where = '';
   return runInstall(item, key,
     async () => {
       if (!s.sha) throw new Error(t('errNoCommit'));
-      where = await pluginsPath();
+      const where = await pluginsPath();
       if (!where) throw new Error(t('errNoPath'));
-      return core('Core_InstallPlugin')('https://codeload.github.com/' + entry.owner + '/' + entry.repo + '/zip/' + s.sha, 0);
+      setOp(key, { status: t('statusDownloading') });
+      await fromBackend(backend.bh_theme_install(where, entry.owner, entry.repo, s.sha));
+      return { success: true, local: true };
     },
     () => Promise.resolve(false),
     () => {},
     async () => {
-      await fromBackend(backend.bh_theme_place(where, entry.owner, entry.repo, s.sha));
       entry.folder = entry.repo; entry.commit = s.sha; saveUnofficial();
       await refreshInstalled();
     },
@@ -1287,7 +1305,11 @@ function installUnofficial(entry, updating) {
     async () => {
       if (!s.asset) throw new Error(t('errNoAsset'));
       if (wasOn) { await core('Core_KillPluginBackend')(folder); stopped = true; }
-      return core('Core_InstallPlugin')(s.asset.url, s.asset.size);
+      setOp(key, { status: t('statusDownloading') });
+      const current = folder && store.installed.plugins[folder] ? store.installed.plugins[folder].path : '';
+      await installAsset(s.asset, current);
+      await refreshInstalled();
+      return { success: true, local: true };
     },
     () => (updating ? Promise.resolve(false) : fresh()),
     () => {},
