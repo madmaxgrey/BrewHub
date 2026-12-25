@@ -35,6 +35,7 @@ A [Millennium](https://steambrew.app) plugin that adds a **Brew Hub** tab to Mil
 **Unofficial section**
 - Add a plugin or theme by its GitHub link (or `owner/repo`) and Brew Hub works out which it is
 - Plugins install their latest release (`.zip` or `.star`). Themes install from the newest commit and need a `skin.json`
+- Brew Hub downloads these itself, because Millennium's installer only accepts steambrew.app. Unpacking a `.zip` or a theme uses `tar` on Windows, and `unzip`, `bsdtar` or `python3` on Linux
 - **Update** shows when something newer exists, and updating reloads the Steam UI by itself, so no Steam restart. Checks run when the section opens and on **Refresh**
 - Installed plugins that steambrew.app does not list appear below the list, where a GitHub repository can be linked to them
 - **Include pre-releases** in Brew Hub's settings also offers pre-release plugin versions
