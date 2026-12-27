@@ -2908,7 +2908,7 @@ export default definePlugin(() => {
   main();
   return {
     title: 'Brew Hub',
-    icon: React.createElement('span', null),
+	icon: React.createElement(STORE_ICON),
     content: React.createElement(SettingsPanel),
   };
 });
